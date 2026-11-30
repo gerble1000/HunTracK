@@ -2446,15 +2446,19 @@ private fun ensureSources(style: Style, context: Context) {
         runCatching { style.removeSource(legacy) }
     }
     if (style.getLayer("wind-smoke-layer") == null && style.getSource("wind-smoke-source") != null) {
-        style.addLayer(
-            CircleLayer("wind-smoke-layer", "wind-smoke-source").withProperties(
-                PropertyFactory.circleRadius(Expression.get("r")),
-                PropertyFactory.circleColor("#E8B4D4"),
-                PropertyFactory.circleOpacity(Expression.get("o")),
-                PropertyFactory.circleBlur(0.88f),
-                PropertyFactory.circlePitchAlignment("viewport"),
-            ),
+        val smoke = CircleLayer("wind-smoke-layer", "wind-smoke-source").withProperties(
+            PropertyFactory.circleRadius(Expression.get("r")),
+            PropertyFactory.circleColor("#E8B4D4"),
+            PropertyFactory.circleOpacity(Expression.get("o")),
+            PropertyFactory.circleBlur(0.88f),
+            PropertyFactory.circlePitchAlignment("viewport"),
         )
+        val routeId = "scent-approach-trail"
+        if (style.getLayer(routeId) != null) {
+            style.addLayerBelow(smoke, routeId)
+        } else {
+            style.addLayer(smoke)
+        }
     }
     if (style.getSource("boundary-source") == null) {
         style.addSource(GeoJsonSource("boundary-source", FeatureCollection.fromFeatures(emptyArray())))
@@ -2766,6 +2770,7 @@ private fun ensureSources(style: Style, context: Context) {
         )
     }
     bringBoundaryDrawLayersToFront(style)
+    keepApproachTrailAboveCone(style)
 }
 
 /** Keep fence draft + live stroke above tracks, smoke, and other map overlays. */
@@ -3115,7 +3120,29 @@ private fun updateScentApproach(style: Style, plan: ScentApproachPlan?, gps: Gps
     val trailLayer = style.getLayer("scent-approach-trail") ?: return
     runCatching {
         style.removeLayer(trailLayer)
-        style.addLayer(trailLayer)
+        val smokeId = "wind-smoke-layer"
+        if (style.getLayer(smokeId) != null) {
+            style.addLayerAbove(trailLayer, smokeId)
+        } else {
+            style.addLayer(trailLayer)
+        }
+    }
+    keepApproachTrailAboveCone(style)
+}
+
+/**
+ * The dotted into-wind route stays above the scent cone. Its colour and dash
+ * are unchanged; only a cone that has landed on top of the line is moved back under it.
+ */
+private fun keepApproachTrailAboveCone(style: Style) {
+    val layers = style.layers
+    val trailIndex = layers.indexOfFirst { it.id == "scent-approach-trail" }
+    val smokeIndex = layers.indexOfFirst { it.id == "wind-smoke-layer" }
+    if (trailIndex < 0 || smokeIndex < 0 || trailIndex > smokeIndex) return
+    val smoke = style.getLayer("wind-smoke-layer") ?: return
+    runCatching {
+        style.removeLayer(smoke)
+        style.addLayerBelow(smoke, "scent-approach-trail")
     }
 }
 
@@ -3485,6 +3512,7 @@ private fun updateWindSmoke(
         }
     }
     source?.setGeoJson(FeatureCollection.fromFeatures(features.toTypedArray()))
+    keepApproachTrailAboveCone(style)
 }
 
 private fun offsetMeters(lat: Double, lng: Double, bearingDeg: Double, distanceM: Double): Pair<Double, Double> {
