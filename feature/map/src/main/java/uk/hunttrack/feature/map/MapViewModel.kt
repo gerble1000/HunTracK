@@ -49,8 +49,6 @@ import uk.hunttrack.domain.model.MarkerCategory
 import uk.hunttrack.domain.model.OfflineMapRegion
 import uk.hunttrack.domain.model.TrackPoint
 import uk.hunttrack.domain.model.UserPreferences
-import uk.hunttrack.domain.scent.ScentPlumeGeometry
-import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -60,11 +58,9 @@ data class ScentApproachPlan(
     val targetName: String,
     val targetLat: Double,
     val targetLng: Double,
-    /** Point ~220 m downwind of the target — start walk here. */
-    val startLat: Double,
-    val startLng: Double,
-    /** Facing this bearing = wind on your front (into the wind). */
+    /** Facing this bearing = wind on your front. Same value as [windFromDeg]. */
     val walkHeadingDeg: Double,
+    /** Meteorological wind-from bearing, clockwise degrees from north. The arrow points this way. */
     val windFromDeg: Double,
 )
 
@@ -281,25 +277,10 @@ class MapViewModel @Inject constructor(
             markers.firstOrNull { it.id == id && it.category != MarkerCategory.HOMING }
         }
         val scentApproach = if (planTarget != null && windFrom != null) {
-            val downwind = (windFrom + 180.0) % 360.0
-            val standoffM = ScentPlumeGeometry.approachStandoffM(
-                windSpeed,
-                windGust,
-                humidity,
-                temperature,
-            )
-            val (startLat, startLng) = offsetMeters(
-                planTarget.latitude,
-                planTarget.longitude,
-                downwind,
-                standoffM,
-            )
             ScentApproachPlan(
                 targetName = planTarget.name,
                 targetLat = planTarget.latitude,
                 targetLng = planTarget.longitude,
-                startLat = startLat,
-                startLng = startLng,
                 walkHeadingDeg = windFrom,
                 windFromDeg = windFrom,
             )
@@ -813,26 +794,6 @@ class MapViewModel @Inject constructor(
             fix.longitude,
             current.size,
         )
-    }
-
-    /** Destination point given start, bearing (deg), and distance (metres). */
-    private fun offsetMeters(
-        lat: Double,
-        lon: Double,
-        bearingDeg: Double,
-        distanceM: Double,
-    ): Pair<Double, Double> {
-        val r = 6371000.0
-        val brng = Math.toRadians(bearingDeg)
-        val lat1 = Math.toRadians(lat)
-        val lon1 = Math.toRadians(lon)
-        val angDist = distanceM / r
-        val lat2 = asin(sin(lat1) * cos(angDist) + cos(lat1) * sin(angDist) * cos(brng))
-        val lon2 = lon1 + atan2(
-            sin(brng) * sin(angDist) * cos(lat1),
-            cos(angDist) - sin(lat1) * sin(lat2),
-        )
-        return Math.toDegrees(lat2) to Math.toDegrees(lon2)
     }
 
     companion object {

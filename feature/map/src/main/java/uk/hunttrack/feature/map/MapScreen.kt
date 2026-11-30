@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Handler
@@ -183,7 +184,6 @@ import uk.hunttrack.domain.model.displayName
 import uk.hunttrack.domain.model.hatchPattern
 import uk.hunttrack.domain.model.mapColorHex
 import uk.hunttrack.domain.model.mapFillOpacity
-import uk.hunttrack.domain.scent.ApproachTrail
 import uk.hunttrack.domain.scent.ScentPlumeGeometry
 import uk.hunttrack.core.designsystem.markers.MarkerIconResolver
 import uk.hunttrack.domain.model.OfflineMapRegion
@@ -503,8 +503,9 @@ fun MapScreen(
         showTrack,
         showMarkerPath,
         state.scentApproach?.targetName,
-        state.scentApproach?.startLat,
-        state.scentApproach?.startLng,
+        state.scentApproach?.targetLat,
+        state.scentApproach?.targetLng,
+        state.scentApproach?.windFromDeg,
         state.boundaries.size,
         state.draftBoundaryPoints.size,
         state.boundaryMode,
@@ -538,7 +539,6 @@ fun MapScreen(
             map.style?.let { style ->
                 ensureSources(style, context)
                 updateUserLocation(style, gps)
-                updateScentApproach(style, state.scentApproach, gps)
             }
             if (!centeredOnce) {
                 centeredOnce = true
@@ -2453,7 +2453,7 @@ private fun ensureSources(style: Style, context: Context) {
             PropertyFactory.circleBlur(0.88f),
             PropertyFactory.circlePitchAlignment("viewport"),
         )
-        val routeId = "scent-approach-trail"
+        val routeId = "wind-arrow-layer"
         if (style.getLayer(routeId) != null) {
             style.addLayerBelow(smoke, routeId)
         } else {
@@ -2698,7 +2698,7 @@ private fun ensureSources(style: Style, context: Context) {
             ),
         )
     }
-    ensureApproachTrailLayer(style)
+    ensureWindArrowLayer(style, context)
     // Hunter (user) layers created FIRST so field markers always paint on top of the
     // silhouette — otherwise a marker dropped at your current GPS spot is hidden under it.
     if (style.getSource("user-source") == null) {
@@ -2770,7 +2770,7 @@ private fun ensureSources(style: Style, context: Context) {
         )
     }
     bringBoundaryDrawLayersToFront(style)
-    keepApproachTrailAboveCone(style)
+    keepWindArrowAboveCone(style)
 }
 
 /** Keep fence draft + live stroke above tracks, smoke, and other map overlays. */
@@ -2875,7 +2875,7 @@ private fun syncMapOverlays(
     updateGoToPin(style, state.goToTarget)
     updateOfflineRegionsOverlay(style, state.offlineRegions)
     if (markersOnly) {
-        updateScentApproach(style, state.scentApproach, state.gps)
+        updateWindArrow(style, context, state.scentApproach)
         updateBoundariesOverlay(style, state.boundaries, state.draftBoundaryPoints, state.permissionMapFocus, visibility)
         updatePermissionLabelOverlay(style, state.boundaries, state.permissionMapFocus)
         return
@@ -2884,7 +2884,7 @@ private fun syncMapOverlays(
     updateGpsTrack(style, state, showTrack)
     // Wind smoke is driven by the LaunchedEffect animation loop — avoid resetting phase here.
     updateHomingOverlay(style, state.gps, state.homingTarget)
-    updateScentApproach(style, state.scentApproach, state.gps)
+    updateWindArrow(style, context, state.scentApproach)
     updateBoundariesOverlay(style, state.boundaries, state.draftBoundaryPoints, state.permissionMapFocus, visibility)
     updatePermissionLabelOverlay(style, state.boundaries, state.permissionMapFocus)
 }
@@ -3065,36 +3065,90 @@ private fun updateUserLocation(style: Style, gps: GpsFix?) {
     (style.getSource("user-source") as? GeoJsonSource)?.setGeoJson(collection)
 }
 
-private fun ensureApproachTrailLayer(style: Style) {
+private const val WindArrowLengthDp = 80f
+private const val WindArrowLayerId = "wind-arrow-layer"
+private const val WindArrowSourceId = "wind-arrow-source"
+private const val WindArrowImageId = "wind-from-arrow"
+
+/** Orange shaft and head. The tail is the bitmap centre so rotation stays on the marker. */
+private fun windFromArrowBitmap(context: Context): Bitmap {
+    val density = context.resources.displayMetrics.density
+    val arrowPx = WindArrowLengthDp * density
+    val side = (arrowPx * 2f).toInt().coerceAtLeast(1)
+    val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFF6A00.toInt()
+        style = Paint.Style.FILL
+    }
+    val cx = side / 2f
+    val cy = side / 2f
+    val shaft = 8f * density
+    val head = 22f * density
+    canvas.drawRoundRect(
+        cx - shaft / 2f,
+        cy - arrowPx + head * 0.45f,
+        cx + shaft / 2f,
+        cy + shaft / 2f,
+        shaft / 2f,
+        shaft / 2f,
+        paint,
+    )
+    val tip = Path().apply {
+        moveTo(cx, cy - arrowPx)
+        lineTo(cx + 14f * density, cy - arrowPx + head)
+        lineTo(cx - 14f * density, cy - arrowPx + head)
+        close()
+    }
+    canvas.drawPath(tip, paint)
+    return bitmap
+}
+
+private fun ensureWindArrowLayer(style: Style, context: Context) {
     listOf(
+        "scent-approach-trail",
         "scent-approach-footprints-left",
         "scent-approach-footprints-right",
         "scent-approach-footprints",
     ).forEach { id ->
         style.getLayer(id)?.let { runCatching { style.removeLayer(it) } }
     }
-    if (style.getSource("scent-approach-trail") == null) {
-        style.addSource(GeoJsonSource("scent-approach-trail", FeatureCollection.fromFeatures(emptyArray())))
+    style.getSource("scent-approach-trail")?.let { runCatching { style.removeSource(it) } }
+    if (style.getImage(WindArrowImageId) == null) {
+        style.addImage(WindArrowImageId, windFromArrowBitmap(context))
     }
-    if (style.getLayer("scent-approach-trail") == null && style.getSource("scent-approach-trail") != null) {
-        style.addLayer(
-            LineLayer("scent-approach-trail", "scent-approach-trail").withProperties(
-                PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))),
-                PropertyFactory.lineWidth(5.5f),
-                PropertyFactory.lineCap("round"),
-                PropertyFactory.lineJoin("round"),
-                PropertyFactory.lineDasharray(arrayOf(0.15f, 1.5f)),
-                PropertyFactory.lineOpacity(1f),
-            ),
+    if (style.getSource(WindArrowSourceId) == null) {
+        style.addSource(GeoJsonSource(WindArrowSourceId, FeatureCollection.fromFeatures(emptyArray())))
+    }
+    if (style.getLayer(WindArrowLayerId) == null && style.getSource(WindArrowSourceId) != null) {
+        val arrow = SymbolLayer(WindArrowLayerId, WindArrowSourceId).withProperties(
+            PropertyFactory.iconImage(WindArrowImageId),
+            PropertyFactory.iconAnchor("center"),
+            PropertyFactory.iconRotate(Expression.get("bearing")),
+            PropertyFactory.iconRotationAlignment("map"),
+            PropertyFactory.iconPitchAlignment("viewport"),
+            PropertyFactory.iconAllowOverlap(true),
+            PropertyFactory.iconIgnorePlacement(true),
+            PropertyFactory.iconSize(1f),
         )
+        val smokeId = "wind-smoke-layer"
+        if (style.getLayer(smokeId) != null) {
+            style.addLayerAbove(arrow, smokeId)
+        } else {
+            style.addLayer(arrow)
+        }
     }
 }
 
-/** Dotted trail. The part already walked fades grey; the part still ahead stays orange. */
-private fun updateScentApproach(style: Style, plan: ScentApproachPlan?, gps: GpsFix?) {
-    ensureApproachTrailLayer(style)
-    val source = style.getSource("scent-approach-trail") as? GeoJsonSource
-    val layer = style.getLayer("scent-approach-trail")
+/**
+ * One arrow on the selected route marker. [ScentApproachPlan.windFromDeg] is the
+ * meteorological wind-from bearing, clockwise from north, so the arrow points upwind.
+ * Marker icons are Compose overlays, so this map layer stays under them.
+ */
+private fun updateWindArrow(style: Style, context: Context, plan: ScentApproachPlan?) {
+    ensureWindArrowLayer(style, context)
+    val source = style.getSource(WindArrowSourceId) as? GeoJsonSource
+    val layer = style.getLayer(WindArrowLayerId)
     if (plan == null) {
         source?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
         layer?.setProperties(PropertyFactory.visibility(Property.NONE))
@@ -3102,78 +3156,32 @@ private fun updateScentApproach(style: Style, plan: ScentApproachPlan?, gps: Gps
     }
     layer?.setProperties(
         PropertyFactory.visibility(Property.VISIBLE),
-        PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))),
-        PropertyFactory.lineWidth(5.5f),
-        PropertyFactory.lineCap("round"),
-        PropertyFactory.lineJoin("round"),
-        PropertyFactory.lineDasharray(arrayOf(0.15f, 1.5f)),
+        PropertyFactory.iconRotate(Expression.get("bearing")),
+        PropertyFactory.iconRotationAlignment("map"),
     )
-    val progress = ApproachTrail.progressFraction(
-        startLat = plan.startLat,
-        startLng = plan.startLng,
-        endLat = plan.targetLat,
-        endLng = plan.targetLng,
-        userLat = gps?.latitude,
-        userLng = gps?.longitude,
-    )
-    source?.setGeoJson(FeatureCollection.fromFeatures(approachTrailSegments(plan, progress)))
-    val trailLayer = style.getLayer("scent-approach-trail") ?: return
-    runCatching {
-        style.removeLayer(trailLayer)
-        val smokeId = "wind-smoke-layer"
-        if (style.getLayer(smokeId) != null) {
-            style.addLayerAbove(trailLayer, smokeId)
-        } else {
-            style.addLayer(trailLayer)
-        }
+    val feature = Feature.fromGeometry(Point.fromLngLat(plan.targetLng, plan.targetLat)).also {
+        it.addNumberProperty("bearing", plan.windFromDeg)
     }
-    keepApproachTrailAboveCone(style)
+    source?.setGeoJson(FeatureCollection.fromFeature(feature))
+    val arrow = style.getLayer(WindArrowLayerId) ?: return
+    runCatching {
+        style.removeLayer(arrow)
+        style.addLayer(arrow)
+    }
+    keepWindArrowAboveCone(style)
 }
 
-/**
- * The dotted into-wind route stays above the scent cone. Its colour and dash
- * are unchanged; only a cone that has landed on top of the line is moved back under it.
- */
-private fun keepApproachTrailAboveCone(style: Style) {
+/** If the scent cone is restacked above the arrow, put it back underneath. */
+private fun keepWindArrowAboveCone(style: Style) {
     val layers = style.layers
-    val trailIndex = layers.indexOfFirst { it.id == "scent-approach-trail" }
+    val arrowIndex = layers.indexOfFirst { it.id == WindArrowLayerId }
     val smokeIndex = layers.indexOfFirst { it.id == "wind-smoke-layer" }
-    if (trailIndex < 0 || smokeIndex < 0 || trailIndex > smokeIndex) return
+    if (arrowIndex < 0 || smokeIndex < 0 || arrowIndex > smokeIndex) return
     val smoke = style.getLayer("wind-smoke-layer") ?: return
     runCatching {
         style.removeLayer(smoke)
-        style.addLayerBelow(smoke, "scent-approach-trail")
+        style.addLayerBelow(smoke, WindArrowLayerId)
     }
-}
-
-private fun approachTrailSegments(plan: ScentApproachPlan, progress: Double): Array<Feature> {
-    val steps = 18
-    return (0 until steps).map { index ->
-        val t0 = index.toDouble() / steps.toDouble()
-        val t1 = (index + 1).toDouble() / steps.toDouble()
-        val mid = (t0 + t1) / 2.0
-        // Blend across a short stretch at the hunter so the older trail fades into the orange ahead.
-        val orange = ((mid - (progress - 0.08)) / 0.08).coerceIn(0.0, 1.0)
-        val start = pointAlong(plan, t0)
-        val end = pointAlong(plan, t1)
-        Feature.fromGeometry(
-            LineString.fromLngLats(listOf(start, end)),
-        ).also { it.addStringProperty("color", trailHex(orange)) }
-    }.toTypedArray()
-}
-
-private fun pointAlong(plan: ScentApproachPlan, t: Double): Point {
-    val lat = plan.startLat + (plan.targetLat - plan.startLat) * t
-    val lng = plan.startLng + (plan.targetLng - plan.startLng) * t
-    return Point.fromLngLat(lng, lat)
-}
-
-private fun trailHex(orangeAmount: Double): String {
-    val grey = 0xA3
-    val red = (grey + (0xFF - grey) * orangeAmount).toInt()
-    val green = (grey + (0x6A - grey) * orangeAmount).toInt()
-    val blue = (grey * (1.0 - orangeAmount)).toInt()
-    return String.format("#%02X%02X%02X", red, green, blue)
 }
 
 /**
@@ -3512,7 +3520,7 @@ private fun updateWindSmoke(
         }
     }
     source?.setGeoJson(FeatureCollection.fromFeatures(features.toTypedArray()))
-    keepApproachTrailAboveCone(style)
+    keepWindArrowAboveCone(style)
 }
 
 private fun offsetMeters(lat: Double, lng: Double, bearingDeg: Double, distanceM: Double): Pair<Double, Double> {
