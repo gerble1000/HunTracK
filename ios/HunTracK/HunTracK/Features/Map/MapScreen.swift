@@ -7,17 +7,6 @@ import UIKit
 
 /// Parses a "#RRGGBB" string into a UIColor (boundary zone colours come from
 /// `BoundaryZoneType.mapColorHex`).
-private func approachTrailColor(orange: Double) -> UIColor {
-    let grey = CGFloat(0xA3) / 255
-    let amount = CGFloat(min(1, max(0, orange)))
-    return UIColor(
-        red: grey + (1 - grey) * amount,
-        green: grey + (CGFloat(0x6A) / 255 - grey) * amount,
-        blue: grey * (1 - amount),
-        alpha: 1
-    )
-}
-
 private func mapUIColor(hex: String) -> UIColor {
     var cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
     if cleaned.count == 3 {
@@ -38,13 +27,43 @@ private func mapUIColor(hex: String) -> UIColor {
 
 // MARK: - Annotation kinds
 
-private struct ApproachFootprint: Equatable {
+/// Selected route marker plus the meteorological wind-from bearing.
+private struct WindArrow: Equatable {
     var latitude: Double
     var longitude: Double
-    var endLatitude: Double
-    var endLongitude: Double
-    /// 0 is the grey already walked, 1 is the orange still ahead.
-    var orange: Double
+    /// Clockwise degrees from north. The arrow points this way (upwind).
+    var windFromDeg: Double
+}
+
+private enum WindArrowArt {
+    static let length: CGFloat = 80
+    static let orange = UIColor(red: 1, green: 106.0 / 255.0, blue: 0, alpha: 1)
+
+    /// Arrow points up before [rotationRadians]. The tail is the image centre.
+    static func image(rotationRadians: CGFloat) -> UIImage {
+        let side = length * 2
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        return renderer.image { _ in
+            let context = UIGraphicsGetCurrentContext()!
+            context.translateBy(x: side / 2, y: side / 2)
+            context.rotate(by: rotationRadians)
+            context.setFillColor(orange.cgColor)
+            let shaft: CGFloat = 8
+            let head: CGFloat = 22
+            UIBezierPath(
+                roundedRect: CGRect(x: -shaft / 2, y: -length + head * 0.45, width: shaft, height: length - head * 0.45),
+                cornerRadius: shaft / 2
+            ).fill()
+            let tip = UIBezierPath()
+            tip.move(to: CGPoint(x: 0, y: -length))
+            tip.addLine(to: CGPoint(x: 14, y: -length + head))
+            tip.addLine(to: CGPoint(x: -14, y: -length + head))
+            tip.close()
+            tip.fill()
+        }
+    }
 }
 
 private enum MapPinKind: String {
@@ -52,7 +71,7 @@ private enum MapPinKind: String {
     case cull
     case homing
     case boundaryPoint
-    case approachFootprint
+    case windArrow
 }
 
 private final class HuntAnnotation: NSObject, MKAnnotation {
@@ -62,7 +81,7 @@ private final class HuntAnnotation: NSObject, MKAnnotation {
     let kind: MapPinKind
     let recordId: Int64
     let tint: UIColor
-    /// Clockwise degrees from north. Used by approach footprints.
+    /// Clockwise degrees from north. Wind-from bearing for the route arrow.
     let bearingDegrees: Double
     /// -1 left of the trail, +1 right, 0 centred.
     let pairSide: Int
@@ -100,7 +119,6 @@ private enum OverlayKind {
     case fieldZone(zoneId: Int64, kind: BoundaryZoneKind, strokeHex: String, fillHex: String, fillOpacity: Double)
     case grid(major: Bool)
     case plume
-    case approachTrail(orange: Double)
 }
 
 // MARK: - Snapshot used to keep updateUIView idempotent
@@ -371,7 +389,7 @@ private struct MapViewHost: UIViewRepresentable {
     var showSmoke: Bool
     var showTracks: Bool
     var showScale: Bool
-    var approachFootprints: [ApproachFootprint]
+    var windArrow: WindArrow?
     var northUpToken: Int
     var windFix: GpsFix?
     var windWeather: WeatherSnapshot?
@@ -501,9 +519,7 @@ private struct MapViewHost: UIViewRepresentable {
                 boundary.zones.map { "\($0.id):\($0.kind.rawValue):\($0.name):\($0.points.count):\($0.notes)" }
             },
             showTracks: showTracks,
-            approachKey: approachFootprints.map {
-                "\($0.latitude),\($0.longitude),\($0.endLatitude),\($0.endLongitude),\($0.orange)"
-            }.joined(separator: "|")
+            approachKey: windArrow.map { "\($0.latitude),\($0.longitude),\($0.windFromDeg)" } ?? ""
         )
 
         if coordinator.lastSnapshot != snapshot {
@@ -603,14 +619,18 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
             appliedAnnotations.append(annotation)
         }
 
-        for step in host.approachFootprints {
-            var coordinates = [
-                CLLocationCoordinate2D(latitude: step.latitude, longitude: step.longitude),
-                CLLocationCoordinate2D(latitude: step.endLatitude, longitude: step.endLongitude),
-            ]
-            let line = MKPolyline(coordinates: &coordinates, count: coordinates.count)
-            overlayKinds[ObjectIdentifier(line)] = .approachTrail(orange: step.orange)
-            mapView.addOverlay(line)
+        if let arrow = host.windArrow {
+            let annotation = HuntAnnotation(
+                coordinate: CLLocationCoordinate2D(latitude: arrow.latitude, longitude: arrow.longitude),
+                title: nil,
+                subtitle: nil,
+                kind: .windArrow,
+                recordId: 0,
+                tint: WindArrowArt.orange,
+                bearingDegrees: arrow.windFromDeg
+            )
+            mapView.addAnnotation(annotation)
+            appliedAnnotations.append(annotation)
         }
 
         // --- Cull pins (only when the preference is on) ---
@@ -804,21 +824,20 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
         overlayKinds[ObjectIdentifier(overlay)] = .plume
         plumeOverlays.append(overlay)
         mapView.addOverlay(overlay, level: .aboveRoads)
-        raiseApproachTrailAboveCone(mapView)
     }
 
-    /// The cone is added after the dotted route, so MapKit paints it on top.
-    /// Put that route back above the cone. Colour and dash stay as they were.
-    private func raiseApproachTrailAboveCone(_ mapView: MKMapView) {
-        let trails = mapView.overlays.filter { overlay in
-            if case .approachTrail = overlayKinds[ObjectIdentifier(overlay)] {
-                return true
-            }
-            return false
-        }
-        for trail in trails {
-            mapView.removeOverlay(trail)
-            mapView.addOverlay(trail, level: .aboveRoads)
+    /// Screen rotation of an arrow that points at a geographic wind-from bearing.
+    private func windArrowRadians(_ bearing: Double, mapHeading: CLLocationDirection) -> CGFloat {
+        CGFloat((bearing - mapHeading) * .pi / 180)
+    }
+
+    private func refreshWindArrowImages(_ mapView: MKMapView) {
+        for annotation in mapView.annotations {
+            guard let hunt = annotation as? HuntAnnotation, hunt.kind == .windArrow,
+                  let view = mapView.view(for: annotation) else { continue }
+            view.image = WindArrowArt.image(
+                rotationRadians: windArrowRadians(hunt.bearingDegrees, mapHeading: mapView.camera.heading)
+            )
         }
     }
 
@@ -888,7 +907,23 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
                 : MarkerArtwork.markerDiameter
             view.image = MarkerArtwork.icon(category: category, speciesId: speciesId, diameter: diameter)
             view.centerOffset = CGPoint(x: 0, y: -diameter / 2)
+            view.zPriority = .defaultUnselected
             view.rightCalloutAccessoryView = hunt.kind == .fieldMarker ? UIButton(type: .detailDisclosure) : nil
+            return view
+        }
+
+        if hunt.kind == .windArrow {
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
+                ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+            view.annotation = annotation
+            view.image = WindArrowArt.image(
+                rotationRadians: windArrowRadians(hunt.bearingDegrees, mapHeading: mapView.camera.heading)
+            )
+            view.centerOffset = .zero
+            view.canShowCallout = false
+            view.isEnabled = false
+            view.zPriority = .min
+            view.displayPriority = .required
             return view
         }
 
@@ -964,17 +999,6 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
             }
             return ScentSmokeRenderer(overlay: overlay, fix: fix, weather: weather)
 
-        case .approachTrail(let orange):
-            guard let line = overlay as? MKPolyline else {
-                return MKOverlayRenderer(overlay: overlay)
-            }
-            let renderer = MKPolylineRenderer(polyline: line)
-            renderer.strokeColor = approachTrailColor(orange: orange)
-            renderer.lineWidth = 5
-            renderer.lineCap = .round
-            renderer.lineDashPattern = [NSNumber(value: 0.4), NSNumber(value: 7)]
-            return renderer
-
         case .none:
             // Not one of ours (e.g. a future MKTileOverlay) — use the default renderer.
             return MKOverlayRenderer(overlay: overlay)
@@ -1020,6 +1044,7 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
             return
         }
         updateGrid(mapView)
+        refreshWindArrowImages(mapView)
         // Hop to the next runloop so we never mutate SwiftUI state mid-update.
         DispatchQueue.main.async { [weak self] in
             self?.parent.onRegionChanged(centre, clamped)
@@ -1100,7 +1125,7 @@ public struct MapScreen: View {
                     showSmoke: showSmoke,
                     showTracks: showTracks,
                     showScale: showScale,
-                    approachFootprints: scentApproachFootprints(),
+                    windArrow: windArrow,
                     northUpToken: northUpToken,
                     windFix: location.latestFix,
                     windWeather: weatherService.weather ?? db.cachedWeather,
@@ -1284,78 +1309,16 @@ public struct MapScreen: View {
         return ActiveApproach(name: marker.name, walkHeading: weather.windDirectionDeg)
     }
 
-    private func scentApproachFootprints() -> [ApproachFootprint] {
+    /// Nil once the route is cleared, or before a wind bearing exists.
+    private var windArrow: WindArrow? {
         guard let id = db.scentApproachMarkerId,
               let marker = db.markers.first(where: { $0.id == id }),
-              let weather = weatherService.weather ?? db.cachedWeather else { return [] }
-        let plume = ScentPlumeGeometry.forConditions(
-            speedKmh: weather.windSpeedKmh,
-            gustKmh: weather.windGustKmh,
-            humidityPercent: weather.humidityPercent,
-            temperatureC: weather.temperatureC
+              let weather = weatherService.weather ?? db.cachedWeather else { return nil }
+        return WindArrow(
+            latitude: marker.latitude,
+            longitude: marker.longitude,
+            windFromDeg: weather.windDirectionDeg
         )
-        var downwind = (weather.windDirectionDeg + 180).truncatingRemainder(dividingBy: 360)
-        if downwind < 0 { downwind += 360 }
-        let start = offsetMeters(lat: marker.latitude, lon: marker.longitude, bearing: downwind, meters: plume.approachStandoffM)
-        let distance = DatabaseService.haversineMeters(start.lat, start.lon, marker.latitude, marker.longitude)
-        guard distance >= 12 else { return [] }
-        let progress = approachProgress(
-            startLat: start.lat,
-            startLng: start.lon,
-            endLat: marker.latitude,
-            endLng: marker.longitude,
-            userLat: location.latestFix?.latitude,
-            userLng: location.latestFix?.longitude
-        )
-        let steps = 18
-        return (0..<steps).map { index in
-            let t0 = Double(index) / Double(steps)
-            let t1 = Double(index + 1) / Double(steps)
-            let mid = (t0 + t1) / 2
-            let orange = min(1, max(0, (mid - (progress - 0.08)) / 0.08))
-            return ApproachFootprint(
-                latitude: start.lat + (marker.latitude - start.lat) * t0,
-                longitude: start.lon + (marker.longitude - start.lon) * t0,
-                endLatitude: start.lat + (marker.latitude - start.lat) * t1,
-                endLongitude: start.lon + (marker.longitude - start.lon) * t1,
-                orange: orange
-            )
-        }
-    }
-
-    /// Same corridor rule as Android `ApproachTrail.progressFraction`.
-    private func approachProgress(
-        startLat: Double,
-        startLng: Double,
-        endLat: Double,
-        endLng: Double,
-        userLat: Double?,
-        userLng: Double?
-    ) -> Double {
-        guard let userLat, let userLng else { return 0 }
-        func north(_ lat: Double, _ origin: Double) -> Double { (lat - origin) * 110_540 }
-        func east(_ lng: Double, _ originLng: Double, _ originLat: Double) -> Double {
-            (lng - originLng) * 111_320 * cos(originLat * .pi / 180)
-        }
-        let routeEast = east(endLng, startLng, startLat)
-        let routeNorth = north(endLat, startLat)
-        let routeLen = hypot(routeEast, routeNorth)
-        guard routeLen >= 12 else { return 0 }
-        let along = (east(userLng, startLng, startLat) * routeEast + north(userLat, startLat) * routeNorth) / routeLen
-        let cross = abs(east(userLng, startLng, startLat) * routeNorth - north(userLat, startLat) * routeEast) / routeLen
-        guard cross <= 45 else { return 0 }
-        return min(1, max(0, along / routeLen))
-    }
-
-    private func offsetMeters(lat: Double, lon: Double, bearing: Double, meters: Double) -> (lat: Double, lon: Double) {
-        let radius = 6_371_000.0
-        let brng = bearing * .pi / 180
-        let lat1 = lat * .pi / 180
-        let lon1 = lon * .pi / 180
-        let ang = meters / radius
-        let lat2 = asin(sin(lat1) * cos(ang) + cos(lat1) * sin(ang) * cos(brng))
-        let lon2 = lon1 + atan2(sin(brng) * sin(ang) * cos(lat1), cos(ang) - sin(lat1) * sin(lat2))
-        return (lat2 * 180 / .pi, lon2 * 180 / .pi)
     }
 
     private func approachBanner(_ approach: ActiveApproach) -> some View {
