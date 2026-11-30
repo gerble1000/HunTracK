@@ -804,6 +804,22 @@ private final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognize
         overlayKinds[ObjectIdentifier(overlay)] = .plume
         plumeOverlays.append(overlay)
         mapView.addOverlay(overlay, level: .aboveRoads)
+        raiseApproachTrailAboveCone(mapView)
+    }
+
+    /// The cone is added after the dotted route, so MapKit paints it on top.
+    /// Put that route back above the cone. Colour and dash stay as they were.
+    private func raiseApproachTrailAboveCone(_ mapView: MKMapView) {
+        let trails = mapView.overlays.filter { overlay in
+            if case .approachTrail = overlayKinds[ObjectIdentifier(overlay)] {
+                return true
+            }
+            return false
+        }
+        for trail in trails {
+            mapView.removeOverlay(trail)
+            mapView.addOverlay(trail, level: .aboveRoads)
+        }
     }
 
     // MARK: UIGestureRecognizerDelegate
