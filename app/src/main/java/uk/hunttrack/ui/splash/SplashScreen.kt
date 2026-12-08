@@ -9,12 +9,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,8 +97,8 @@ fun SplashScreen(onFinished: () -> Unit) {
             .clickable { onFinished() },
     ) {
         Image(
-            painter = painterResource(id = R.drawable.splash_master),
-            contentDescription = null,
+            painter = painterResource(id = R.drawable.splash_blended),
+            contentDescription = "HunTracK",
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
@@ -116,19 +113,6 @@ fun SplashScreen(onFinished: () -> Unit) {
                 .fillMaxSize()
                 .graphicsLayer { this.alpha = alpha },
         ) {
-            // 1A stag badge sits over the old wordmark. Slightly wider than the
-            // screen so the badge covers that wordmark without covering the hunter.
-            Image(
-                painter = painterResource(id = R.drawable.splash_badge_1a),
-                contentDescription = "HunTracK",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 4.dp)
-                    .requiredWidth(maxWidth * 1.06f)
-                    .aspectRatio(1350f / 1165f),
-            )
             SplashVintageCompass(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
