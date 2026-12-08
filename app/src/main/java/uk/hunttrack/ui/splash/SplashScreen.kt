@@ -97,7 +97,7 @@ fun SplashScreen(onFinished: () -> Unit) {
             .clickable { onFinished() },
     ) {
         Image(
-            painter = painterResource(id = R.drawable.splash_master),
+            painter = painterResource(id = R.drawable.splash_blended),
             contentDescription = "HunTracK",
             contentScale = ContentScale.Crop,
             modifier = Modifier
