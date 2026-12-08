@@ -22,8 +22,8 @@ android {
         applicationId = "uk.hunttrack.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.1.35"
+        versionCode = 37
+        versionName = "1.1.36"
         // Device test builds: -PhunttrackAbis=arm64-v8a -PhunttrackCompressNative=true
         // Default builds keep every ABI Gradle resolves, so this does not change Play.
         val hunttrackAbis = (project.findProperty("hunttrackAbis") as String?)
@@ -98,6 +98,7 @@ dependencies {
     implementation(project(":feature:culls"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.splashscreen)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
     implementation(libs.androidx.activity.compose)

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Matches HunTracK launcher art forest green -->
-    <color name="ic_launcher_background">#0F2A1C</color>
+    <!-- Storm slate sampled from the dark edge of the stag badge. -->
+    <color name="ic_launcher_background">#182028</color>
+    <color name="splash_background">#182028</color>
 </resources>
