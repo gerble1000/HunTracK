@@ -701,11 +701,11 @@ public struct ScreenBackground<Content: View>: View {
 /// The fallbacks below apply only when the bundle has no version keys.
 public enum AppVersion {
     public static var short: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.33"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.36"
     }
 
     public static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "48"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "49"
     }
 
     public static var display: String {
