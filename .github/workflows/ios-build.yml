@@ -75,7 +75,7 @@ jobs:
 
           # Install provisioning profile
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/42a832cd-962d-42bd-9c42-b4763768ee43.mobileprovision
+          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/4530f2ab-39ef-4db5-8255-8988468378f9.mobileprovision
 
       - name: Setup App Store Connect API Key
         run: |
@@ -95,7 +95,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
             DEVELOPMENT_TEAM=3BWVS7PL6M \
-            PROVISIONING_PROFILE=42a832cd-962d-42bd-9c42-b4763768ee43 \
+            PROVISIONING_PROFILE=4530f2ab-39ef-4db5-8255-8988468378f9 \
             PROVISIONING_PROFILE_SPECIFIER="HunTracK AppStore Distribution"
 
       - name: Export Signed IPA for App Store
